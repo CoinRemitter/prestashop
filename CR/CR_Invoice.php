@@ -1,12 +1,10 @@
 <?php
 class CR_Invoice
 {
-   private $skey = "coinremitter";        // Store the encryption key
    private $ciphering = "AES-256-CBC"; // Store the cipher method
    private $options = 0; //a bitwise disjunction of the flags OPENSSL_RAW_DATA and OPENSSL_ZERO_PADDING.
-   private $encryption_iv = 'Coinremitter__iv'; // Non-NULL (precisely 16 bytes) Initialization Vector for encryption
 
-   private $plugin_version = '1.0.5';
+   private $plugin_version = '1.0.6';
    private $api_version = 'v1';
    private $api_base_url = 'https://api.coinremitter.com/';
 
@@ -29,7 +27,6 @@ class CR_Invoice
       if (!defined('TRUNCATION_VALUE')) {
          define('TRUNCATION_VALUE', 0.05); // in USD
       }
-      $this->migrateWalletsEncryption();
    }
 
    public function CR_getBalance($param)
@@ -128,74 +125,6 @@ class CR_Invoice
       return [];
    }
 
-   private static $migrationChecked = false;
-
-   public function migrateWalletsEncryption()
-   {
-      $logger = new FileLogger(0); //0 == debug level, logDebug() won’t work without this.
-      $logger->setFilename(_PS_ROOT_DIR_ . "/var/logs/debug.log");
-
-      // Skip if already checked in this request lifecycle
-      if (self::$migrationChecked) {
-         $logger->logDebug("migrateWalletsEncryption: Wallets encryption migration already checked in this request. Skipping.");
-         return;
-      }
-
-      // Skip if previously completed and stored in database configuration
-      if (class_exists('Configuration') && Configuration::get('COINREMITTER_WALLETS_MIGRATED')) {
-         $logger->logDebug("migrateWalletsEncryption: Wallets encryption migration already completed. Skipping.");
-         self::$migrationChecked = true;
-         return;
-      }
-
-      if (!class_exists('Db')) {
-         $logger->logDebug("migrateWalletsEncryption: Db class not found. Skipping migration.");
-         return;
-      }
-
-      try {
-         $db = Db::getInstance();
-         $tableCheck = $db->executeS("SHOW TABLES LIKE 'coinremitter_wallets'");
-         if (empty($tableCheck)) {
-            return;
-         }
-         $wallets = $db->executeS("SELECT id, password FROM `coinremitter_wallets`");
-         if (!empty($wallets)) {
-            $siteKey = $this->getSecretKey();
-            $siteIv = $this->getEncryptionIv();
-            $migratedCount = 0;
-            foreach ($wallets as $wallet) {
-               $rawCipher = $wallet['password'];
-               $testSite = openssl_decrypt($rawCipher, $this->ciphering, $siteKey, $this->options, $siteIv);
-               if ($testSite !== false && $testSite !== '') {
-                  $logger->logDebug("migrateWalletsEncryption: Wallet ID {$wallet['id']} already encrypted with site key. Skipping.");
-                  continue; // Already encrypted with site key
-               }
-               $legacyPlain = openssl_decrypt($rawCipher, $this->ciphering, $this->skey, $this->options, $this->encryption_iv);
-               if ($legacyPlain !== false && $legacyPlain !== '') {
-                  $newCipher = openssl_encrypt($legacyPlain, $this->ciphering, $siteKey, $this->options, $siteIv);
-                  if ($newCipher) {
-                     $db->execute("UPDATE `coinremitter_wallets` SET `password` = '" . pSQL($newCipher) . "' WHERE `id` = " . (int)$wallet['id']);
-                     $migratedCount++;
-                  }
-               }
-            }
-            if ($migratedCount > 0) {
-               $logger->logDebug("migrateWalletsEncryption: Migrated {$migratedCount} wallet password(s) from legacy key to site-specific encryption.");
-            }
-         }
-
-         // Mark migration as completed permanently so it never queries again
-         if (class_exists('Configuration')) {
-            $logger->logDebug("migrateWalletsEncryption: Marking wallets migration as completed in Configuration.");
-            Configuration::updateValue('COINREMITTER_WALLETS_MIGRATED', 1);
-         }
-         self::$migrationChecked = true;
-      } catch (\Exception $e) {
-         $logger->logDebug("migrateWalletsEncryption: Exception occurred during migration: " . $e->getMessage());
-      }
-   }
-
    public function CR_getWallet($coin_short_name)
    {
       $res = [];
@@ -225,7 +154,7 @@ class CR_Invoice
          }
          return hash('sha256', $key);
       }
-      return hash('sha256', $this->skey);
+      throw new \Exception('Unable to resolve secure site encryption key.');
    }
 
    private function getEncryptionIv()
@@ -259,11 +188,6 @@ class CR_Invoice
       $decrypttext = openssl_decrypt($encryption, $this->ciphering, $siteKey, $this->options, $siteIv);
       if ($decrypttext !== false && $decrypttext !== '') {
          return trim($decrypttext);
-      }
-      // Fallback for legacy encrypted passwords
-      $legacyText = openssl_decrypt($encryption, $this->ciphering, $this->skey, $this->options, $this->encryption_iv);
-      if ($legacyText !== false && $legacyText !== '') {
-         return trim($legacyText);
       }
       return false;
    }
@@ -304,6 +228,8 @@ class CR_Invoice
       $logger = new FileLogger(0); //0 == debug level, logDebug() won’t work without this.
       $logger->setFilename(_PS_ROOT_DIR_ . "/var/logs/debug.log");
 
+      $logger->logDebug('********** Request URL **********');
+      $logger->logDebug(json_encode($url));
       $logger->logDebug('********** Request Param **********');
       $logger->logDebug(json_encode($postVars));
       $logger->logDebug('********** Response Param **********');

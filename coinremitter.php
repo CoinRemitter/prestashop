@@ -42,7 +42,7 @@ class Coinremitter extends PaymentModule
       new CR_Invoice();
       $this->name = 'coinremitter';
       $this->tab = 'wallets';
-      $this->version = '1.0.5';
+      $this->version = '1.0.6';
       $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
       $this->author = 'Coinremitter';
       $this->need_instance = 1;
@@ -233,13 +233,30 @@ class Coinremitter extends PaymentModule
       return '';
    }
 
-   public function hookDisplayOrderDetail($order)
+   public function hookDisplayOrderDetail($params)
    {
+      $order = $params['order'] ?? null;
+      $orderid = is_object($order)
+         ? (int) $order->id
+         : (int) ($order['id'] ?? $order['details']['id'] ?? 0);
 
-      $order = json_decode(json_encode($order), true);
-      $orderid = Tools::getValue('id_order');
+      if ($orderid <= 0) {
+         return '';
+      }
+
+      $payment = is_object($order)
+         ? $order->payment
+         : ($order['payment'] ?? $order['details']['payment'] ?? '');
+      $idCustomer = is_object($order)
+         ? (int) $order->id_customer
+         : (int) ($order['id_customer'] ?? 0);
+
+      if (isset($this->context->customer) && $this->context->customer->isLogged() && $idCustomer > 0 && $idCustomer !== (int) $this->context->customer->id) {
+         return '';
+      }
+
       $check_pay = $this->getPaymentDetail($orderid);
-      if ($order['order']['payment'] == 'Coinremitter' && !empty($check_pay)) {
+      if ($payment == 'Coinremitter' && !empty($check_pay)) {
          return $this->front_order_page_detail($orderid);
       }
       return '';
@@ -394,7 +411,7 @@ class Coinremitter extends PaymentModule
       }
 
       $cartRules = $cart->getCartRules();
-      
+
       $couponAmount = 0;
       foreach ($cartRules as $cartRule) {
          if (isset($cartRule['value_real']) && $cartRule['value_real'] > 0) {
@@ -470,13 +487,13 @@ class Coinremitter extends PaymentModule
 
    public function front_order_page_detail($orderid)
    {
+      $orderid = (int) $orderid;
       $this->updateOrderStatusInDetail($orderid);
-      $orderid = pSQL($orderid);
-      $sql = "SELECT * FROM coinremitter_orders WHERE order_id = '$orderid' LIMIT 1";
+      $sql = "SELECT * FROM coinremitter_orders WHERE order_id = '" . pSQL($orderid) . "' LIMIT 1";
       $order = Db::getInstance()->executeS($sql);
 
       if (empty($order)) {
-         return $this->context->smarty->fetch($this->local_path . 'views/templates/admin/order_detail.tpl');
+         return '';
       }
 
       $order = $order[0];
@@ -520,7 +537,6 @@ class Coinremitter extends PaymentModule
          $tab = new Tab($id_tab);
          $tab->delete();
       }
-      Configuration::deleteByName('COINREMITTER_WALLETS_MIGRATED');
       Configuration::deleteByName('COINREMITTER_ENC_KEY');
 
       return parent::uninstall();
@@ -558,10 +574,11 @@ class Coinremitter extends PaymentModule
       $coinremitterOrder['transaction_meta'] = $coinremitterOrder['transaction_meta'] ? json_decode($coinremitterOrder['transaction_meta'], true) : [];
       $order_status = $order->current_state;
 
-      // if ($status != ORDER_STATUS_CODE['pending'] && $status != ORDER_STATUS_CODE['under_paid']) {
-      //    return;
-      // }
-      // die;
+      // Check if the order status is cancelled or refunded, if so, do not update the order status
+      if ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND')) {
+         return;
+      }
+
       $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol`= '" . pSQL($coin) . "'";
       $result = $db->executeS($sql);
       if (empty($result)) {
@@ -645,16 +662,16 @@ class Coinremitter extends PaymentModule
       }
 
       $body = array(
-			'fiat'        => 'USD',
-			'fiat_amount' => TRUNCATION_VALUE,
-			'crypto'      => $coin,
-		);
-		$conversionRes = $invoice->CR_getFiatToCryptoRate($body);
-		
-		if (!isset($conversionRes) || !$conversionRes['success']) {
-			return;
-		}
-		$truncationValue = $conversionRes['data'][0]['price'];
+         'fiat'        => 'USD',
+         'fiat_amount' => TRUNCATION_VALUE,
+         'crypto'      => $coin,
+      );
+      $conversionRes = $invoice->CR_getFiatToCryptoRate($body);
+
+      if (!isset($conversionRes) || !$conversionRes['success']) {
+         return;
+      }
+      $truncationValue = $conversionRes['data'][0]['price'];
       $truncationValue = number_format($truncationValue, 4, '.', '');
       $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
       $totalPaidWithTruncation = $total_paid + $truncationValue;
@@ -674,7 +691,7 @@ class Coinremitter extends PaymentModule
       if ($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['expired']) {
          $status = ORDER_STATUS_CODE['expired'];
       }
-      $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . $total_paid . ",`paid_fiat_amount`=" . $total_fiat_paid . ",`order_status`=" . $status . ",`transaction_meta`='" . $trxMeta . "' WHERE payment_address='" . $coinremitterOrder['payment_address'] . "'";
+      $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE payment_address='" . pSQL($coinremitterOrder['payment_address']) . "'";
       $db->query($sql);
 
       if ($status == ORDER_STATUS_CODE['paid'] || $status == ORDER_STATUS_CODE['over_paid']) {

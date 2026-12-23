@@ -12,7 +12,6 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 		$invoice = new CR_Invoice();
 		date_default_timezone_set("UTC");
 
-		
 		if (!isset($post['address'])) {
 			echo json_encode(array('flag' => 0, 'msg' => 'Invalid address'));
 			parent::init();
@@ -34,9 +33,24 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 		}
 		$systemOrder = new Order((int)$order_id);
 
-		if (!Validate::isLoadedObject($systemOrder) || $systemOrder->id_customer != $this->context->customer->id || $systemOrder->module != "coinremitter") {
+		if (!Validate::isLoadedObject($systemOrder) || !(int) $this->context->customer->id || (int) $systemOrder->id_customer !== (int) $this->context->customer->id || $systemOrder->module != "coinremitter") {
 			echo json_encode(array('flag' => 0, 'msg' => 'Unauthorized access'));
 			parent::init();
+			return;
+		}
+
+		// Check if the order is cancelled or refunded, if so, do not update the order status
+		$order_status = $systemOrder->current_state;
+		if ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND')) {
+
+			$cancelStatus = ORDER_STATUS_CODE['cancelled'];
+			$sql = "UPDATE `coinremitter_orders` SET `order_status`= $cancelStatus WHERE `id`= '" . pSQL($order['id']) . "'";
+			$db->Execute($sql);
+			$responseData['data']['status'] = ORDER_STATUS[$cancelStatus];
+			$responseData['data']['status_code'] = $cancelStatus;
+			echo json_encode($responseData);
+			parent::init();
+
 			return;
 		}
 
@@ -181,7 +195,7 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 			}
 		}
 		$trxMeta = json_encode($trxMeta);
-		$sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . $total_paid . ",`paid_fiat_amount`=" . $total_fiat_paid . ",`order_status`=" . $status . ",`transaction_meta`='" . $trxMeta . "' WHERE payment_address='" . $order['payment_address'] . "'";
+		$sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE payment_address='" . pSQL($order['payment_address']) . "'";
 		$db->query($sql);
 
 		$responseData['data']['status'] = ORDER_STATUS[$status];

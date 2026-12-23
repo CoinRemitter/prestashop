@@ -47,13 +47,14 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       $db = Db::getInstance();
       $invoice = new CR_Invoice();
 
-      if (!isset($post['address']) || !isset($post['coin_symbol']) || !isset($post['type'])) {
+      if (empty($post['address']) || empty($post['coin_symbol']) || empty($post['type']) || empty($post['id'])) {
+         $logger->logDebug("Invalid webhook data");
          return "Invalid webhook data";
       }
 
       $address = pSQL($post['address']);
       $coin = pSQL($post['coin_symbol']);
-      $id = $post['id'];
+      $id = trim((string) $post['id']);
 
       $logger->logDebug("Address " . $address);
       $sql = "SELECT * FROM `coinremitter_orders` WHERE `payment_address`= '" . $address . "' LIMIT 1";
@@ -76,33 +77,20 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       $logger->logDebug('Stwp ->3');
       $expire_on = $coinremitterOrder['expiry_date'];
       $order_id = $coinremitterOrder['order_id'];
-      $order = new Order((int)$order_id);
-      $logger->logDebug('Stwp ->4');
-
-      $order_status = $order->current_state;
-      $date_diff = 0;
-      if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] && $expire_on != "") {
-         $logger->logDebug('Stwp ->5');
-         $current = strtotime(date("Y-m-d H:i:s"));
-         $expire_on = strtotime($expire_on);
-         $date_diff = $expire_on - $current;
-         if ($date_diff < 1 && ($order_status == 10 || $order_status == 6)) {
-
-            $logger->logDebug('Stwp ->6');
-            $sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['expired'] . " WHERE `payment_address`= '" . $address . "'";
-            $db->execute($sql);
-            $this->orderCancel($order_id);
-            return 'Order Expired';
-         }
+      $order = new Order((int) $order_id);
+      if (!Validate::isLoadedObject($order)) {
+         $logger->logDebug("Order Not Found");
+         return;
       }
-      $logger->logDebug('Stwp ->7');
+      $logger->logDebug('Stwp ->4');
+      $logger->logDebug('Stwp ->5');
       $sql = "SELECT * FROM `coinremitter_wallets` WHERE `coin_symbol`= '" . $coin . "'";
       $resultWallet = $db->executeS($sql);
       if (empty($resultWallet)) {
          $logger->logDebug("Wallet Not Found");
          return;
       }
-      $logger->logDebug('Stwp ->8');
+      $logger->logDebug('Stwp ->6');
 
       $wallet = $resultWallet[0];
       $requestParam = [
@@ -113,7 +101,7 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       ];
       $transaction = $invoice->CR_getTransaction($requestParam);
 
-      if (!isset($transaction) || !$transaction['success']) {
+      if (!isset($transaction) || !$transaction['success'] || empty($transaction['data'])) {
          $logger->logDebug("Transaction Not Found");
          return;
       }
@@ -127,6 +115,33 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
          return 'Invalid Address';
       }
 
+      $order_status = $order->current_state;
+      $logger->logDebug("PRESTASHOP Order Status: " . $order_status);
+
+      // Check if the order is cancelled or refunded, if so, do not update the order status
+      if ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND')) {
+         $logger->logDebug('Order is cancelled or refunded, skipping update.');
+
+         $sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['cancelled'] . " WHERE `payment_address`= '" . $address . "'";
+         $db->execute($sql);
+
+         return 'Order is cancelled or refunded, skipping update.';
+      }
+
+      if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] && $expire_on != "") {
+         $logger->logDebug('Stwp ->7');
+         $txTimestamp = !empty($transactionData['date']) ? strtotime($transactionData['date']) : strtotime(date("Y-m-d H:i:s"));
+         $expireTimestamp = strtotime($expire_on);
+         if ($txTimestamp > $expireTimestamp && ($order_status == 10 || $order_status == 6)) {
+            $logger->logDebug('Stwp ->8');
+            $sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['expired'] . " WHERE `payment_address`= '" . $address . "'";
+            $db->execute($sql);
+            $this->orderCancel($order_id);
+            return 'Order Expired';
+         }
+      }
+
+      $logger->logDebug('Stwp ->9');
       $fiat_amount = ($transactionData['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
       $minFiatAmount = $wallet['minimum_invoice_amount'];
       if ($coinremitterOrder['fiat_symbol'] != 'USD') {
@@ -142,6 +157,7 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
          return 'Less than minimum amount';
       }
 
+      $logger->logDebug('Stwp ->10');
       $sql = "SELECT * FROM `coinremitter_orders` WHERE `payment_address`= '" . $address . "' LIMIT 1";
       $result = $db->executeS($sql);
       if (empty($result)) {
@@ -152,38 +168,46 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       $coinremitterOrder['transaction_meta'] = $coinremitterOrder['transaction_meta'] ? json_decode($coinremitterOrder['transaction_meta'], true) : [];
       $transactionInfo = $invoice->checkTransactionExists($coinremitterOrder['transaction_meta'], $transactionData['txid']);
       $trxMeta = $coinremitterOrder['transaction_meta'];
-      $total_paid = $coinremitterOrder['paid_crypto_amount'];
       $updateOrderRequired = false;
       if (empty($transactionInfo)) {
          $trxMeta[$transactionData['txid']] = $transactionData;
-         if ($transactionData['status_code']) {
-            $total_paid += $transactionData['amount'];
-         }
          $updateOrderRequired = true;
       }
 
-      if ($trxMeta[$transactionData['txid']]['status_code'] == 0 && $transactionData['confirmations'] >= $transactionData['required_confirmations']) {
+      if (
+         isset($trxMeta[$transactionData['txid']])
+         && (int) $trxMeta[$transactionData['txid']]['status_code'] === 0
+         && $transactionData['confirmations'] >= $transactionData['required_confirmations']
+      ) {
          $trxMeta[$transactionData['txid']] = $transactionData;
          $trxMeta[$transactionData['txid']]['status_code'] = 1;
-         $total_paid += $transactionData['amount'];
          $updateOrderRequired = true;
       }
 
       if (!$updateOrderRequired) {
+         $logger->logDebug('Stwp ->11');
          return 'Order Not Updated';
       }
 
+      $total_paid = 0;
+      foreach ($trxMeta as $metaTrx) {
+         if (isset($metaTrx['status_code']) && (int) $metaTrx['status_code'] === 1) {
+            $total_paid += (float) $metaTrx['amount'];
+         }
+      }
+
       $body = array(
-			'fiat'        => 'USD',
-			'fiat_amount' => TRUNCATION_VALUE,
-			'crypto'      => $coin,
-		);
-		$conversionRes = $invoice->CR_getFiatToCryptoRate($body);
-		
-		if (!isset($conversionRes) || !$conversionRes['success']) {
-			return 'Order Not Updated';
-		}
-		$truncationValue = $conversionRes['data'][0]['price'];
+         'fiat'        => 'USD',
+         'fiat_amount' => TRUNCATION_VALUE,
+         'crypto'      => $coin,
+      );
+      $conversionRes = $invoice->CR_getFiatToCryptoRate($body);
+
+      if (!isset($conversionRes) || !$conversionRes['success']) {
+         $logger->logDebug('Stwp ->12');
+         return 'Order Not Updated';
+      }
+      $truncationValue = $conversionRes['data'][0]['price'];
       $truncationValue = number_format($truncationValue, 4, '.', '');
       $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
       $totalPaidWithTruncation = $total_paid + $truncationValue;
@@ -209,9 +233,10 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       $logger->logDebug("Order Status: " . $status);
 
       $trxMeta = json_encode($trxMeta);
-      $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . $total_paid . ",`paid_fiat_amount`=" . $total_fiat_paid . ",`order_status`=" . $status . ",`transaction_meta`='" . $trxMeta . "' WHERE `payment_address`='" . $coinremitterOrder['payment_address'] . "'";
+      $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE `payment_address`='" . pSQL($coinremitterOrder['payment_address']) . "'";
       $db->query($sql);
       if ($status == ORDER_STATUS_CODE['paid'] || $status == ORDER_STATUS_CODE['over_paid']) {
+         $logger->logDebug('Stwp ->13');
          $this->orderConfirm($order_id);
          return 'Order Paid';
       }
