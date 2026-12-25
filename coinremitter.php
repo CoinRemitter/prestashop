@@ -625,20 +625,21 @@ class Coinremitter extends PaymentModule
       foreach ($allTrx as $trx) {
          if (isset($trx['type']) && $trx['type'] == 'receive') {
 
-            $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
-            $minFiatAmount = $wallet['minimum_invoice_amount'];
-            if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-               $minFiatAmount = $wallet['minimum_invoice_amount'];
-            }
-            $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
-            $fiat_amount = number_format($fiat_amount, 2, '.', '');
-            $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
-            $currency = new Currency($currency);
+            // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
+            // $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
+            // $minFiatAmount = $wallet['minimum_invoice_amount'];
+            // if ($coinremitterOrder['fiat_symbol'] != 'USD') {
+            //    $minFiatAmount = $wallet['minimum_invoice_amount'];
+            // }
+            // $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
+            // $fiat_amount = number_format($fiat_amount, 2, '.', '');
+            // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
+            // $currency = new Currency($currency);
 
-            $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
-            if ($fiat_amount < $minFiatAmount) {
-               continue;
-            }
+            // $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
+            // if ($fiat_amount < $minFiatAmount) {
+            //    continue;
+            // }
 
 
             $transactionInfo = $invoice->checkTransactionExists($coinremitterOrder['transaction_meta'], $trx['txid']);

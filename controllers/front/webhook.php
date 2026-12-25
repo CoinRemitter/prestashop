@@ -142,20 +142,21 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       }
 
       $logger->logDebug('Stwp ->9');
-      $fiat_amount = ($transactionData['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
-      $minFiatAmount = $wallet['minimum_invoice_amount'];
-      if ($coinremitterOrder['fiat_symbol'] != 'USD') {
-         $minFiatAmount = $wallet['minimum_invoice_amount'];
-      }
-      $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
-      $fiat_amount = number_format($fiat_amount, 2, '.', '');
-      $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
-      $currency = new Currency($currency);
-      $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
-      if ($fiat_amount < $minFiatAmount) {
-         $logger->logDebug('Order amount is less than minimum amount');
-         return 'Less than minimum amount';
-      }
+      // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
+      // $fiat_amount = ($transactionData['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
+      // $minFiatAmount = $wallet['minimum_invoice_amount'];
+      // if ($coinremitterOrder['fiat_symbol'] != 'USD') {
+      //    $minFiatAmount = $wallet['minimum_invoice_amount'];
+      // }
+      // $minFiatAmount = number_format($minFiatAmount, 2, '.', '');
+      // $fiat_amount = number_format($fiat_amount, 2, '.', '');
+      // $currency = Currency::getIdByIsoCode($coinremitterOrder['fiat_symbol']);
+      // $currency = new Currency($currency);
+      // $fiat_amount = Tools::convertPrice($fiat_amount, $currency, false);
+      // if ($fiat_amount < $minFiatAmount) {
+      //    $logger->logDebug('Order amount is less than minimum amount');
+      //    return 'Less than minimum amount';
+      // }
 
       $logger->logDebug('Stwp ->10');
       $sql = "SELECT * FROM `coinremitter_orders` WHERE `payment_address`= '" . $address . "' LIMIT 1";
