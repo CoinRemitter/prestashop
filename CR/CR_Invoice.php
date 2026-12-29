@@ -4,7 +4,7 @@ class CR_Invoice
    private $ciphering = "AES-256-CBC"; // Store the cipher method
    private $options = 0; //a bitwise disjunction of the flags OPENSSL_RAW_DATA and OPENSSL_ZERO_PADDING.
 
-   private $plugin_version = '1.0.6';
+   private $plugin_version = '1.0.8';
    private $api_version = 'v1';
    private $api_base_url = 'https://api.coinremitter.com/';
 

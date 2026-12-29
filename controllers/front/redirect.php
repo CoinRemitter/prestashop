@@ -57,10 +57,9 @@ class CoinremitterRedirectModuleFrontController extends ModuleFrontController
             $couponAmount += $cartRule['value_real'];
          }
       }
-      
-      $productTotal = $cart->getOrderTotal(true, Cart::ONLY_PRODUCTS);
-      $otherTotal = $cart->getOrderTotal(true, Cart::ONLY_SHIPPING);
-      $total = (string)$cart->getOrderTotal(true, Cart::BOTH);
+
+      $productTotal = (float) $cart->getOrderTotal(true, Cart::ONLY_PRODUCTS);
+      $total = (string) $cart->getOrderTotal(true, Cart::BOTH);
 
       $wallet = $invoice->CR_getWallet($wallet_coin_name);
 
@@ -87,6 +86,10 @@ class CoinremitterRedirectModuleFrontController extends ModuleFrontController
          $invoice_exchange_rate = $invoice_exchange_rate;
       }
       $productTotal = $productTotal - $couponAmount;
+      if ($productTotal < 0) {
+         $productTotal = 0;
+      }
+      $otherTotal = (float) $total - $productTotal;
       $orderTotal = ($productTotal * $invoice_exchange_rate) + $otherTotal;
       $orderTotal = number_format($orderTotal, 2, ".", "");
       $defaultCurrencyOrderTotal = Tools::convertPrice($orderTotal,Context::getContext()->currency,false);

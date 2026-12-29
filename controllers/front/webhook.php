@@ -118,8 +118,8 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
       $order_status = $order->current_state;
       $logger->logDebug("PRESTASHOP Order Status: " . $order_status);
 
-      // Check if the order is cancelled or refunded, if so, do not update the order status
-      if ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND')) {
+      // Check if the order is cancelled or refunded (and not already expired), if so, do not update the order status
+      if ($coinremitterOrder['order_status'] != ORDER_STATUS_CODE['expired'] && ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND'))) {
          $logger->logDebug('Order is cancelled or refunded, skipping update.');
 
          $sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['cancelled'] . " WHERE `payment_address`= '" . $address . "'";
@@ -128,11 +128,12 @@ class CoinremitterWebhookModuleFrontController extends ModuleFrontController
          return 'Order is cancelled or refunded, skipping update.';
       }
 
-      if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] && $expire_on != "") {
+      // if (empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] && $expire_on != "") {
+      if (($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] || $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['under_paid']) && $expire_on != "") {
          $logger->logDebug('Stwp ->7');
          $txTimestamp = !empty($transactionData['date']) ? strtotime($transactionData['date']) : strtotime(date("Y-m-d H:i:s"));
          $expireTimestamp = strtotime($expire_on);
-         if ($txTimestamp > $expireTimestamp && ($order_status == 10 || $order_status == 6)) {
+         if ($txTimestamp > $expireTimestamp && ($order_status == Configuration::get('PS_OS_BANKWIRE') || $order_status == 10 || $order_status == 6)) {
             $logger->logDebug('Stwp ->8');
             $sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['expired'] . " WHERE `payment_address`= '" . $address . "'";
             $db->execute($sql);

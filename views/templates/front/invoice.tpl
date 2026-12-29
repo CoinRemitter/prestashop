@@ -73,6 +73,9 @@
                            <ul>
                               <li>Total <span>{$orderCurrencySymbol}{$subTotal}</span></li>
                               <li>Shipping  Fee <span>{$orderCurrencySymbol}{$shippingAmount}</span></li>
+                              {if isset($hasWrapping) && $hasWrapping}
+                              <li>Gift Wrapping <span>{$orderCurrencySymbol}{$wrappingAmount}</span></li>
+                              {/if}
                               <li>Total Taxes ({$carrier_tax_rate}%)<span>{$orderCurrencySymbol}{$taxAmount}</span></li>
                            </ul>
                            <ul class="cr-plugin-payment-grand">

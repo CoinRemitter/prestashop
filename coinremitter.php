@@ -42,7 +42,7 @@ class Coinremitter extends PaymentModule
       new CR_Invoice();
       $this->name = 'coinremitter';
       $this->tab = 'wallets';
-      $this->version = '1.0.6';
+      $this->version = '1.0.8';
       $this->ps_versions_compliancy = array('min' => '1.7', 'max' => _PS_VERSION_);
       $this->author = 'Coinremitter';
       $this->need_instance = 1;
@@ -422,9 +422,12 @@ class Coinremitter extends PaymentModule
       // print_r($couponAmount);
       // die;
 
-      $productTotal = $cart->getOrderTotal(true, Cart::ONLY_PRODUCTS);
-      $productTotal = $productTotal - $couponAmount;
-      $otherTotal = $cart->getOrderTotal(true, Cart::ONLY_SHIPPING);
+      $total = (float) $cart->getOrderTotal(true, Cart::BOTH);
+      $productTotal = (float) $cart->getOrderTotal(true, Cart::ONLY_PRODUCTS) - $couponAmount;
+      if ($productTotal < 0) {
+         $productTotal = 0;
+      }
+      $otherTotal = $total - $productTotal;
 
       for ($i = 0; $i < $number_of_wallet; $i++) {
          $wallet = $wallets[$i];
@@ -592,25 +595,22 @@ class Coinremitter extends PaymentModule
          "address" => $address,
       ];
       $transactionRes = $invoice->CR_getTransactionsByAddress($requestParam);
-      if (!isset($transactionRes) || !$transactionRes['success']) {
+      if (!isset($transactionRes) || !$transactionRes['success'] || empty($transactionRes['data'])) {
          return;
       }
       $transactionData = $transactionRes['data'];
-      $allTrx = $transactionData['transactions'];
+      if (
+         empty($transactionData['coin_symbol'])
+         || strtoupper($transactionData['coin_symbol']) != strtoupper($coinremitterOrder['coin_symbol'])
+         || (!empty($transactionData['address']) && strtolower($transactionData['address']) != strtolower($address))
+      ) {
+         return;
+      }
+      $allTrx = $transactionData['transactions'] ?? [];
 
       $date_diff = 0;
-      if (empty($allTrx) && $expire_on != "") {
-         $current = strtotime(date("Y-m-d H:i:s"));
-         $expire_on = strtotime($expire_on);
-         $date_diff = $expire_on - $current;
-         if ($date_diff < 1 && ($order_status == 10 || $order_status == 6) && ORDER_STATUS_CODE['expired'] != $coinremitterOrder['order_status']) {
-            $expiryStatus = ORDER_STATUS_CODE['expired'];
-            $sql = "UPDATE `coinremitter_orders` SET `order_status`= $expiryStatus WHERE `payment_address`= '" . pSQL($address) . "'";
-            $db->Execute($sql);
-            $this->orderCancel($orderid);
-            return;
-         }
-      }
+      $expireTimestamp = ($expire_on != "") ? strtotime($expire_on) : 0;
+      $hasUnconfirmedPreExpiry = false;
 
       $sql = "SELECT * FROM `coinremitter_orders` WHERE `order_id` = '$orderid' LIMIT 1";
       $coinremitterOrder = $db->executeS($sql);
@@ -624,6 +624,19 @@ class Coinremitter extends PaymentModule
       $total_paid = 0;
       foreach ($allTrx as $trx) {
          if (isset($trx['type']) && $trx['type'] == 'receive') {
+            if (isset($trx['coin_symbol']) && strtoupper($trx['coin_symbol']) != strtoupper($coinremitterOrder['coin_symbol'])) {
+               continue;
+            }
+            if (isset($trx['address']) && strtolower($trx['address']) != strtolower($address)) {
+               continue;
+            }
+            $trxTimestamp = !empty($trx['date']) ? strtotime($trx['date']) : 0;
+            if ($expireTimestamp > 0 && ($trxTimestamp === 0 || $trxTimestamp > $expireTimestamp)) {
+               continue;
+            }
+            if (isset($trx['status_code']) && (int) $trx['status_code'] === 0) {
+               $hasUnconfirmedPreExpiry = true;
+            }
 
             // Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
             // $fiat_amount = ($trx['amount'] * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'];
@@ -658,44 +671,58 @@ class Coinremitter extends PaymentModule
          }
       }
 
-      if (!$updateOrderRequired) {
-         return;
-      }
-
-      $body = array(
-         'fiat'        => 'USD',
-         'fiat_amount' => TRUNCATION_VALUE,
-         'crypto'      => $coin,
-      );
-      $conversionRes = $invoice->CR_getFiatToCryptoRate($body);
-
-      if (!isset($conversionRes) || !$conversionRes['success']) {
-         return;
-      }
-      $truncationValue = $conversionRes['data'][0]['price'];
-      $truncationValue = number_format($truncationValue, 4, '.', '');
-      $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
-      $totalPaidWithTruncation = $total_paid + $truncationValue;
-
       $status = $coinremitterOrder['order_status'];
-      if ($total_paid == $coinremitterOrder['crypto_amount']) {
-         $status = ORDER_STATUS_CODE['paid'];
-      } else if ($total_paid > $coinremitterOrder['crypto_amount']) {
-         $status = ORDER_STATUS_CODE['over_paid'];
-      } else if ($total_paid != 0 && $total_paid < $coinremitterOrder['crypto_amount']) {
-         $status = ORDER_STATUS_CODE['under_paid'];
-         if ($totalPaidWithTruncation >= $coinremitterOrder['crypto_amount']) {
+      if ($updateOrderRequired) {
+         $body = array(
+            'fiat'        => 'USD',
+            'fiat_amount' => TRUNCATION_VALUE,
+            'crypto'      => $coin,
+         );
+         $conversionRes = $invoice->CR_getFiatToCryptoRate($body);
+
+         if (!isset($conversionRes) || !$conversionRes['success']) {
+            return;
+         }
+         $truncationValue = $conversionRes['data'][0]['price'];
+         $truncationValue = number_format($truncationValue, 4, '.', '');
+         $total_fiat_paid = number_format(($total_paid * $coinremitterOrder['fiat_amount']) / $coinremitterOrder['crypto_amount'], 2, '.', '');
+         $totalPaidWithTruncation = $total_paid + $truncationValue;
+
+         if ($total_paid == $coinremitterOrder['crypto_amount']) {
             $status = ORDER_STATUS_CODE['paid'];
+         } else if ($total_paid > $coinremitterOrder['crypto_amount']) {
+            $status = ORDER_STATUS_CODE['over_paid'];
+         } else if ($total_paid != 0 && $total_paid < $coinremitterOrder['crypto_amount']) {
+            $status = ORDER_STATUS_CODE['under_paid'];
+            if ($totalPaidWithTruncation >= $coinremitterOrder['crypto_amount']) {
+               $status = ORDER_STATUS_CODE['paid'];
+            }
+         }
+         $trxMeta = json_encode($trxMeta);
+         if ($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['expired']) {
+            $status = ORDER_STATUS_CODE['expired'];
+         }
+         $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE payment_address='" . pSQL($coinremitterOrder['payment_address']) . "'";
+         $db->query($sql);
+      }
+
+      if ($expire_on != "" && !$hasUnconfirmedPreExpiry) {
+         $current = strtotime(date("Y-m-d H:i:s"));
+         $date_diff = $expireTimestamp - $current;
+         if (
+            $date_diff < 1
+            && ($order_status == Configuration::get('PS_OS_BANKWIRE') || $order_status == 10 || $order_status == 6)
+            && ($status == ORDER_STATUS_CODE['pending'] || $status == ORDER_STATUS_CODE['under_paid'])
+         ) {
+            $expiryStatus = ORDER_STATUS_CODE['expired'];
+            $sql = "UPDATE `coinremitter_orders` SET `order_status`= $expiryStatus WHERE `payment_address`= '" . pSQL($address) . "'";
+            $db->Execute($sql);
+            $this->orderCancel($orderid);
+            return;
          }
       }
-      $trxMeta = json_encode($trxMeta);
-      if ($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['expired']) {
-         $status = ORDER_STATUS_CODE['expired'];
-      }
-      $sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE payment_address='" . pSQL($coinremitterOrder['payment_address']) . "'";
-      $db->query($sql);
 
-      if ($status == ORDER_STATUS_CODE['paid'] || $status == ORDER_STATUS_CODE['over_paid']) {
+      if ($updateOrderRequired && ($status == ORDER_STATUS_CODE['paid'] || $status == ORDER_STATUS_CODE['over_paid'])) {
          $this->orderConfirm($orderid);
       }
       return true;

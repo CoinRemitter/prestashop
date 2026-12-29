@@ -54,6 +54,9 @@ function dateTimer() {
         var seconds = Math.floor((date_diff % (1000 * 60)) / 1000);
         console.log(hours, minutes, seconds);
         if (hours < 0 && minutes < 0 && seconds < 0) {
+            clearInterval(interval);
+            interval = null;
+            clearInterval(check_payment_interval);
             var order_id = $("#order_id").val();
             window.open("index.php?controller=invoice&fc=module&module=coinremitter&order_id=" + order_id + "&action=cancel", "_SELF");
             return;
@@ -76,6 +79,7 @@ function ajaxCall() {
         result = JSON.parse(result);
         if (!result.flag) {
             clearInterval(interval);
+            interval = null;
             clearInterval(check_payment_interval);
             return;
         }
@@ -84,31 +88,57 @@ function ajaxCall() {
         $("#pending-amt").text(resData.pending_amount + " " + resData.coin_symbol);
         if (resData.status_code == ORDER_STATUS.paid || resData.status_code == ORDER_STATUS.over_paid) {
             clearInterval(interval);
+            interval = null;
             clearInterval(check_payment_interval);
             window.open("index.php?controller=invoice&fc=module&module=coinremitter&order_id=" + resData.order_id + "&action=success", "_SELF");
             return;
         }
         if (resData.status_code == ORDER_STATUS.expired) {
             clearInterval(interval);
+            interval = null;
             clearInterval(check_payment_interval);
             window.open("index.php?controller=invoice&fc=module&module=coinremitter&order_id=" + resData.order_id + "&action=cancel", "_SELF");
             return;
         }
         console.log("Inside");
-        if (resData.status_code == ORDER_STATUS.pending) {
-            
-            if (Object.keys(resData.transactions).length) {
+        var hasTransactions = resData.transactions && Object.keys(resData.transactions).length > 0;
+        var hasPendingTx = false;
+        if (hasTransactions) {
+            for (const key in resData.transactions) {
+                if (Object.prototype.hasOwnProperty.call(resData.transactions, key) && Number(resData.transactions[key].status_code) === 0) {
+                    hasPendingTx = true;
+                    break;
+                }
+            }
+        }
+
+        if (resData.status_code == ORDER_STATUS.pending || resData.status_code == ORDER_STATUS.under_paid) {
+            if (hasPendingTx) {
                 clearInterval(interval);
+                interval = null;
                 $("#paymentStatus").empty();
                 $("#timerStatus").html("<span>Payment Status : " + resData.status + "</span>");
             } else {
-                $("#expire_on").val(resData.expire_on);
-                $("#paymentStatus").html("<span style='margin-top: 5px;'>Awaiting Payment</span><div></div>");
-                if($("#timerStatus").html() == ''){
-                    $("#timerStatus").html('<span>Your order expired in</span><ul><li><span id="ehours">00</span></li><li><span id="eminutes">00</span></li><li><span id="eseconds">00</span></li></ul>');
+                if (resData.status_code == ORDER_STATUS.pending && !hasTransactions) {
+                    $("#paymentStatus").html("<span style='margin-top: 5px;'>Awaiting Payment</span><div></div>");
+                } else {
+                    $("#paymentStatus").html("<span>Payment Status : " + resData.status + "</span>");
+                }
+
+                if (resData.expire_on) {
+                    $("#expire_on").val(resData.expire_on);
+                    if ($("#ehours").length === 0) {
+                        $("#timerStatus").html('<span>Your order expired in</span><ul><li><span id="ehours">00</span></li><li><span id="eminutes">00</span></li><li><span id="eseconds">00</span></li></ul>');
+                    }
+                    if (!interval) {
+                        interval = setInterval(dateTimer, 1000);
+                    }
+                    dateTimer();
+                } else {
+                    $("#timerStatus").html("<span>Payment Status : " + resData.status + "</span>");
                 }
             }
-        }else{
+        } else {
             $("#timerStatus").html("<span>Payment Status : " + resData.status + "</span>");
         }
 

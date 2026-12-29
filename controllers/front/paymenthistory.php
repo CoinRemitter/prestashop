@@ -39,6 +39,12 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 			return;
 		}
 
+		if ($order['order_status'] == ORDER_STATUS_CODE['expired']) {
+			echo json_encode(array('flag' => 0, 'msg' => 'Order expired'));
+			parent::init();
+			return;
+		}
+
 		// Check if the order is cancelled or refunded, if so, do not update the order status
 		$order_status = $systemOrder->current_state;
 		if ($order_status == Configuration::get('PS_OS_CANCELED') || $order_status == Configuration::get('PS_OS_REFUND')) {
@@ -55,12 +61,6 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 		}
 
 		$coin = $order['coin_symbol'];
-
-		if ($order['order_status'] == ORDER_STATUS_CODE['expired']) {
-			echo json_encode(array('flag' => 0, 'msg' => 'Order expired'));
-			parent::init();
-			return;
-		}
 		$sql = "SELECT * FROM coinremitter_wallets WHERE `coin_symbol`= '" . pSQL($coin) . "' LIMIT 1";
 		$wallet = $db->executeS($sql);
 		if (empty($wallet)) {
@@ -99,17 +99,7 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 		);
 
 
-		if (empty($order['transaction_meta']) && $date_diff < 1 && $expire_on != "") {
-			$expireStatus = ORDER_STATUS_CODE['expired'];
-			$sql = "UPDATE `coinremitter_orders` SET `order_status`= $expireStatus WHERE `id`= '" . pSQL($order['id']) . "'";
-			$db->Execute($sql);
-			$responseData['data']['status'] = ORDER_STATUS[$expireStatus];
-			$responseData['data']['status_code'] = $expireStatus;
-			echo json_encode($responseData);
-			$this->orderCancel($order['order_id']);
-			parent::init();
-			return;
-		}
+		$expireTimestamp = !empty($order['expiry_date']) ? strtotime($order['expiry_date']) : 0;
 
 		$requestParam = [
 			"api_key" => $wallet['api_key'],
@@ -118,18 +108,44 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 		];
 		$transactionsRes = $invoice->CR_getTransactionsByAddress($requestParam);
 
-		if (!isset($transactionsRes) || !$transactionsRes['success']) {
+		if (!isset($transactionsRes) || !$transactionsRes['success'] || empty($transactionsRes['data'])) {
 			echo json_encode($responseData);
 			parent::init();
 			return;
 		}
 
-		$allTrx = $transactionsRes['data']['transactions'];
+		$transactionData = $transactionsRes['data'];
+		if (
+			empty($transactionData['coin_symbol'])
+			|| strtoupper($transactionData['coin_symbol']) != strtoupper($order['coin_symbol'])
+			|| (!empty($transactionData['address']) && strtolower($transactionData['address']) != strtolower($address))
+		) {
+			echo json_encode($responseData);
+			parent::init();
+			return;
+		}
+
+		$allTrx = $transactionData['transactions'] ?? [];
+
+		$hasUnconfirmedPreExpiry = false;
 		$trxMeta = $order['transaction_meta'];
 		$updateOrderRequired = false;
 		$total_paid = 0;
 		foreach ($allTrx as $trx) {
 			if (isset($trx['type']) && $trx['type'] == 'receive') {
+				if (isset($trx['coin_symbol']) && strtoupper($trx['coin_symbol']) != strtoupper($order['coin_symbol'])) {
+					continue;
+				}
+				if (isset($trx['address']) && strtolower($trx['address']) != strtolower($address)) {
+					continue;
+				}
+				$trxTimestamp = !empty($trx['date']) ? strtotime($trx['date']) : 0;
+				if ($expireTimestamp > 0 && ($trxTimestamp === 0 || $trxTimestamp > $expireTimestamp)) {
+					continue;
+				}
+				if (isset($trx['status_code']) && (int) $trx['status_code'] === 0) {
+					$hasUnconfirmedPreExpiry = true;
+				}
 				
 				// Comment out to process the transaction greater than minimum order amount which is set as minimum_invoice_amount
 				// $fiat_amount = ($trx['amount'] * $order['fiat_amount']) / $order['crypto_amount'];
@@ -163,47 +179,58 @@ class CoinremitterPaymenthistoryModuleFrontController extends ModuleFrontControl
 			}
 		}
 
-		if (!$updateOrderRequired) {
-			echo json_encode($responseData);
-			parent::init();
-			return;
-		}
-
-		$body = array(
-			'fiat'        => 'USD',
-			'fiat_amount' => TRUNCATION_VALUE,
-			'crypto'      => $order['coin_symbol'],
-		);
-		$conversionRes = $invoice->CR_getFiatToCryptoRate($body);
-		
-		if (!isset($conversionRes) || !$conversionRes['success']) {
-			echo json_encode($responseData);
-			parent::init();
-			return;
-		}
-		$truncationValue = $conversionRes['data'][0]['price'];
-		$total_fiat_paid = number_format(($total_paid * $order['fiat_amount']) / $order['crypto_amount'], 2, '.', '');
-		$totalPaidWithTruncation = $total_paid + $truncationValue;
-		$status = $order_status;
-		if ($total_paid == $order['crypto_amount']) {
-			$status = ORDER_STATUS_CODE['paid'];
-		} else if ($total_paid > $order['crypto_amount']) {
-			$status = ORDER_STATUS_CODE['over_paid'];
-		} else if ($total_paid != 0 && $total_paid < $order['crypto_amount']) {
-			$status = ORDER_STATUS_CODE['under_paid'];
-			if ($totalPaidWithTruncation >= $order['crypto_amount']) {
-				$status = ORDER_STATUS_CODE['paid'];
+		$effectiveStatus = $order_status;
+		if ($updateOrderRequired) {
+			$body = array(
+				'fiat'        => 'USD',
+				'fiat_amount' => TRUNCATION_VALUE,
+				'crypto'      => $order['coin_symbol'],
+			);
+			$conversionRes = $invoice->CR_getFiatToCryptoRate($body);
+			
+			if (!isset($conversionRes) || !$conversionRes['success']) {
+				echo json_encode($responseData);
+				parent::init();
+				return;
 			}
-		}
-		$trxMeta = json_encode($trxMeta);
-		$sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMeta) . "' WHERE payment_address='" . pSQL($order['payment_address']) . "'";
-		$db->query($sql);
+			$truncationValue = $conversionRes['data'][0]['price'];
+			$total_fiat_paid = number_format(($total_paid * $order['fiat_amount']) / $order['crypto_amount'], 2, '.', '');
+			$totalPaidWithTruncation = $total_paid + $truncationValue;
+			$status = $order_status;
+			if ($total_paid == $order['crypto_amount']) {
+				$status = ORDER_STATUS_CODE['paid'];
+			} else if ($total_paid > $order['crypto_amount']) {
+				$status = ORDER_STATUS_CODE['over_paid'];
+			} else if ($total_paid != 0 && $total_paid < $order['crypto_amount']) {
+				$status = ORDER_STATUS_CODE['under_paid'];
+				if ($totalPaidWithTruncation >= $order['crypto_amount']) {
+					$status = ORDER_STATUS_CODE['paid'];
+				}
+			}
+			$trxMetaJson = json_encode($trxMeta);
+			$sql = "UPDATE `coinremitter_orders` SET `paid_crypto_amount`=" . (float) $total_paid . ",`paid_fiat_amount`=" . (float) $total_fiat_paid . ",`order_status`=" . (int) $status . ",`transaction_meta`='" . pSQL($trxMetaJson) . "' WHERE payment_address='" . pSQL($order['payment_address']) . "'";
+			$db->query($sql);
 
-		$responseData['data']['status'] = ORDER_STATUS[$status];
-		$responseData['data']['status_code'] = $status;
-		$responseData['data']['transactions'] = $invoice->prepareReturnTrxData(json_decode($trxMeta, true));
-		$responseData['data']['paid_amount'] = number_format($total_paid, 8, '.', '');
-		$responseData['data']['pending_amount'] = number_format($order['crypto_amount'] - $total_paid, 8, '.', '');
+			$effectiveStatus = $status;
+			$responseData['data']['status'] = ORDER_STATUS[$status];
+			$responseData['data']['status_code'] = $status;
+			$responseData['data']['transactions'] = $invoice->prepareReturnTrxData(json_decode($trxMetaJson, true));
+			$responseData['data']['paid_amount'] = number_format($total_paid, 8, '.', '');
+			$responseData['data']['pending_amount'] = number_format($order['crypto_amount'] - $total_paid, 8, '.', '');
+		}
+
+		if (($effectiveStatus == ORDER_STATUS_CODE['pending'] || $effectiveStatus == ORDER_STATUS_CODE['under_paid']) && $date_diff < 1 && $expire_on != "" && !$hasUnconfirmedPreExpiry) {
+			$expireStatus = ORDER_STATUS_CODE['expired'];
+			$sql = "UPDATE `coinremitter_orders` SET `order_status`= $expireStatus WHERE `id`= '" . pSQL($order['id']) . "'";
+			$db->Execute($sql);
+			$responseData['data']['status'] = ORDER_STATUS[$expireStatus];
+			$responseData['data']['status_code'] = $expireStatus;
+			echo json_encode($responseData);
+			$this->orderCancel($order['order_id']);
+			parent::init();
+			return;
+		}
+
 		echo json_encode($responseData);
 		parent::init();
 		return;

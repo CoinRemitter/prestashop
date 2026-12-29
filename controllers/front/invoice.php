@@ -83,6 +83,9 @@ class CoinremitterInvoiceModuleFrontController extends ModuleFrontController
 			$subTotal = $order->total_products;
 			$grandTotal = $order->total_paid;
 			$shipping = $order->total_shipping;
+			$wrapping = isset($order->total_wrapping_tax_excl) ? (float) $order->total_wrapping_tax_excl : (float) $order->total_wrapping;
+			$logger = new FileLogger(0); //0 == debug level, logDebug() won’t work without this.
+			$logger->setFilename(_PS_ROOT_DIR_ . "/var/logs/debug.log");
 
 			$pending_crypto_amount = number_format($orderData['crypto_amount'] - $orderData['paid_crypto_amount'], 8, '.', '');
 			$this->order_to_display = (new OrderPresenter())->present($order);
@@ -93,7 +96,9 @@ class CoinremitterInvoiceModuleFrontController extends ModuleFrontController
 				'subTotal' => number_format($subTotal, 2, '.', ''),
 				'grandTotal' => number_format($grandTotal, 2, '.', ''),
 				'shippingAmount' => number_format($shipping, 2, '.', ''),
-				'taxAmount' => number_format($grandTotal - $subTotal - $shipping, 2, '.', ''),
+				'wrappingAmount' => number_format($wrapping, 2, '.', ''),
+				'hasWrapping' => $wrapping > 0,
+				'taxAmount' => number_format($grandTotal - $subTotal - $shipping - $wrapping, 2, '.', ''),
 				'orderCurrencySymbol' => $currency->symbol,
 				'expire_on' => $orderData['expiry_date'],
 				'order_address' => $orderData['payment_address'],
@@ -156,7 +161,7 @@ class CoinremitterInvoiceModuleFrontController extends ModuleFrontController
 		}
 		$coinremitterOrder = $coinremitterOrder[0];
 		$coinremitterOrder['transaction_meta'] = $coinremitterOrder['transaction_meta'] ? json_decode($coinremitterOrder['transaction_meta'], true) : [];
-		if (!empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] != ORDER_STATUS_CODE["pending"] && $coinremitterOrder['order_status'] != ORDER_STATUS_CODE['expired']) {
+		if (!empty($coinremitterOrder['transaction_meta']) && $coinremitterOrder['order_status'] != ORDER_STATUS_CODE["pending"] && $coinremitterOrder['order_status'] != ORDER_STATUS_CODE['under_paid'] && $coinremitterOrder['order_status'] != ORDER_STATUS_CODE['expired']) {
 			return false;
 		}
 		if (!isset($coinremitterOrder['expiry_date']) || $coinremitterOrder['expiry_date'] == '') {
@@ -170,7 +175,15 @@ class CoinremitterInvoiceModuleFrontController extends ModuleFrontController
 			return false;
 		}
 
-		if ($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending']) {
+		if ($coinremitterOrder['order_status'] == ORDER_STATUS_CODE['pending'] || $coinremitterOrder['order_status'] == ORDER_STATUS_CODE['under_paid']) {
+			foreach ($coinremitterOrder['transaction_meta'] as $trx) {
+				if (isset($trx['status_code']) && (int) $trx['status_code'] === 0) {
+					$trxTime = !empty($trx['date']) ? strtotime($trx['date']) : 0;
+					if ($trxTime > 0 && $trxTime <= $expire_on) {
+						return false;
+					}
+				}
+			}
 			$sql = "UPDATE `coinremitter_orders` SET `order_status`=" . ORDER_STATUS_CODE['expired'] . " WHERE `order_id`= '" . $order_id . "'";
 
 			$db->Execute($sql);
